@@ -145,6 +145,8 @@ Before every step you are shown the CURRENT canvas with a magenta coordinate gri
 - Draw ONLY by calling your tools: fill_background, draw_rectangle, draw_ellipse, draw_polygon, draw_line, draw_arc, scatter_dots. You may call several tools in one step.
 - Make roughly 6 to 30 drawing calls this round (hard limit {MAX_TOOL_CALLS_PER_ROUND}). Prefer shapes that cover many pixels; build up detail gradually.
 - Use rich, specific colors (hex codes such as "#c0392b" are fine) and keep a coherent lighting/palette.
+- LAYERING: every shape covers whatever is underneath it. Never draw a large shape (sky band, water, ground) over an area that already contains finished objects such as the house, trees or sun. If you must repaint the background, redraw the covered objects on top in the same round. After each step, check the image to make sure nothing you wanted to keep was covered.
+- Add texture and curves with scatter_dots and draw_arc (e.g. grass, needles, ripples, sparkles), not only flat polygons.
 - When you are finished with this round, STOP calling tools and reply with a short plain-text summary (2-5 sentences) of what you drew or changed and which Critic points you addressed.
 
 {feedback}
@@ -158,6 +160,14 @@ def critic_instruction(ctx: ReadonlyContext) -> str:
   state = ctx.state
   round_no = state.get("round", 1)
   previous = state.get("critique") or "(this is the first review)"
+  comparison = (
+      "\n  3. the canvas as it was BEFORE this round (the previous round's"
+      " result). Compare it with image 1 to see what changed, and to catch"
+      " regressions: things that were there before but are now covered,"
+      " missing or damaged."
+      if round_no > 1
+      else ""
+  )
   return f"""You are the CRITIC, an experienced art teacher who reviews a digital drawing and coaches the Painter. You never draw yourself.
 
 ## The subject the Painter must depict
@@ -165,9 +175,9 @@ def critic_instruction(ctx: ReadonlyContext) -> str:
 
 ## What you receive
 {_VIEW_NOTE}
-You receive two images of the Painter's canvas after round {round_no} of at most {MAX_ROUNDS}:
-  1. the drawing exactly as it is (judge the art on this one), and
-  2. the same drawing with a magenta grid every {GRID_STEP} px and canvas-coordinate labels (use it to give precise positions).
+You receive images of the Painter's canvas after round {round_no} of at most {MAX_ROUNDS}:
+  1. the drawing exactly as it is (judge the art on this one),
+  2. the same drawing with a magenta grid every {GRID_STEP} px and canvas-coordinate labels (use it to give precise positions).{comparison}
 The Painter can only use: fill_background, draw_rectangle, draw_ellipse, draw_polygon, draw_line, draw_arc, scatter_dots. Give suggestions that these tools can carry out.
 
 ## Your previous review (for continuity; check whether it was acted on)
@@ -179,15 +189,18 @@ Look carefully at the actual image. Evaluate composition, whether every element 
   - 4-6: all elements present but flat, crude or with clear placement/color problems
   - 7-8: good, coherent picture with some remaining weaknesses
   - 9-10: polished, detailed, convincing illustration of the whole subject
+A picture made only of flat, untextured geometric shapes cannot score above 8; 9-10 also needs texture or shading (e.g. grass, needles, ripples, light on water) and convincing reflections. While texture is missing, include at least one suggestion that adds it with scatter_dots or draw_arc.
 Only describe what you actually SEE in the image, not what the Painter claims to have drawn. Then answer in EXACTLY this format:
 
 ROUND {round_no} REVIEW
 Score: <0-10>/10
+Regressions since the previous round:
+- <anything that got covered, lost or worse, or "none">
 What works well:
 - <bullet points>
 What should change:
 - <bullet points describing concrete visual problems>
-Suggestions for the next round (most important first, at most 5):
+Suggestions for the next round (most important first, at most 5; fixing regressions comes first):
 1. <one specific, actionable instruction: which element, which shape/tool, canvas coordinates, and colors>
 2. ...
 Decision: CONTINUE or STOP
@@ -207,11 +220,18 @@ def _image_part(png: bytes) -> types.Part:
   return types.Part(inline_data=types.Blob(mime_type="image/png", data=png))
 
 
+# Canvas as it was when the current round started (the previous round's
+# result); the Critic compares against it to spot regressions.
+_previous_round_png: bytes | None = None
+
+
 def painter_before_agent(callback_context: CallbackContext):
   """Starts a new round: bump the round counter, reset the tool budget."""
+  global _previous_round_png
   round_no = callback_context.state.get("round", 0) + 1
   callback_context.state["round"] = round_no
   callback_context.state["tool_calls_this_round"] = 0
+  _previous_round_png = CANVAS.critic_view_png() if round_no > 1 else None
   log(f"\n{'=' * 70}\n## ROUND {round_no}\n{'=' * 70}")
   return None
 
@@ -258,21 +278,24 @@ def critic_before_model(
   """Gives the Critic the actual rendered image (plus a gridded copy)."""
   round_no = callback_context.state.get("round", 1)
   log(f"\n[system] Critic receives the rendered image round_{round_no:03d}.png")
-  llm_request.contents.append(
-      types.Content(
-          role="user",
-          parts=[
-              types.Part.from_text(
-                  text=f"Image 1: the Painter's canvas after round {round_no}."
-              ),
-              _image_part(CANVAS.critic_view_png()),
-              types.Part.from_text(
-                  text="Image 2: the same canvas with a coordinate grid."
-              ),
-              _image_part(CANVAS.painter_view_png()),
-          ],
-      )
-  )
+  parts = [
+      types.Part.from_text(
+          text=f"Image 1: the Painter's canvas after round {round_no}."
+      ),
+      _image_part(CANVAS.critic_view_png()),
+      types.Part.from_text(
+          text="Image 2: the same canvas with a coordinate grid."
+      ),
+      _image_part(CANVAS.painter_view_png()),
+  ]
+  if _previous_round_png is not None:
+    parts += [
+        types.Part.from_text(
+            text=f"Image 3: the canvas before round {round_no} (for comparison)."
+        ),
+        _image_part(_previous_round_png),
+    ]
+  llm_request.contents.append(types.Content(role="user", parts=parts))
   return None
 
 
