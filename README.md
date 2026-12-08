@@ -48,11 +48,12 @@ The submitted run is in [`results/`](results/).
 main.py                   entry point: one runner.run_async() call + logging
 painter_critic/
   agent.py                model, instructions, callbacks, Painter, Critic, LoopAgent
-  tools.py                the 7 drawing tools of the Painter
+  tools.py                the Painter's 8 tools (7 drawing tools + undo)
   canvas.py               200x200 Pillow canvas + the image views shown to the models
   runlog.py               console + conversation_log.md writer
 results/                  images + conversation log of the submitted run (current code)
-  run1_baseline/          first run, before the regression/texture/layering changes
+  run1_baseline/          run 1: before the regression/texture/layering changes
+  run2_before_undo/       run 2: before the undo tool and the subject checklist
 ```
 
 ## Design
@@ -61,7 +62,7 @@ results/                  images + conversation log of the submitted run (curren
 
 ```
 LoopAgent "painting_studio"  (max_iterations=30)
- ├── LlmAgent "painter"   tools: 7 drawing tools      output_key="painter_summary"
+ ├── LlmAgent "painter"   tools: 7 drawing + undo     output_key="painter_summary"
  └── LlmAgent "critic"    tools: exit_loop (built-in)  output_key="critique"
 ```
 
@@ -69,7 +70,7 @@ The task is a classic **generator-critic / iterative refinement** problem: one a
 
 * **One loop iteration = one round** = Painter turn, then Critic turn (the sub-agents run in order).
 * **The rounds limit** is `max_iterations=30`.
-* **The Critic decides when to stop.** It has ADK's built-in `exit_loop` tool, which sets `escalate=True` and ends the `LoopAgent`.
+* **The Critic decides when to stop.** It has ADK's built-in `exit_loop` tool, which sets `escalate=True` and ends the `LoopAgent`. No code overrides that decision. The run ends only when the Critic calls `exit_loop` or when 30 rounds are reached.
 * **There is no Python loop around the agents.** `main.py` sends one user message to `runner.run_async()` and only reads the event stream for logging. All turn-taking happens inside ADK.
 
 I chose `LoopAgent` over a `Workflow` graph because the control flow is a fixed two-step cycle with one exit condition, which is exactly what `LoopAgent` expresses. The deprecation warning it prints in ADK 2.14.1 is suppressed, as the assignment allows.
@@ -94,17 +95,18 @@ Only the request is modified. The images are not stored in the session history, 
 The Critic must answer in a fixed format:
 
 * `Score x/10`
+* *Subject checklist*: every element named in the subject, marked present / missing / damaged, re-checked in the image every round
 * *Regressions since the previous round*
 * *What works well*
 * *What should change*
 * up to 5 numbered *Suggestions*, regressions first, each naming the element, shape/tool, canvas coordinates and colour
 * `Decision: CONTINUE/STOP`
 
-A scoring rubric (0-3 missing, 4-6 crude, 7-8 good, 9-10 polished) and an explicit stop rule (≥ 9/10, or stuck at 8 for three rounds) keep it from stopping after the first acceptable sketch. A purely flat, untextured picture is capped at 8/10. While texture is missing, the Critic must include at least one suggestion that uses `scatter_dots` or `draw_arc`. The Critic only knows the Painter's tool vocabulary, so its suggestions are always things the Painter can actually do.
+A scoring rubric (0-3 missing, 4-6 crude, 7-8 good, 9-10 polished) and an explicit stop rule (≥ 9/10, or stuck at 8 for three rounds) keep it from stopping after the first acceptable sketch. It may never stop while a checklist item is missing or damaged. A purely flat, untextured picture is capped at 8/10. While texture is missing, the Critic must include at least one suggestion that uses `scatter_dots` or `draw_arc`. The Critic only knows the Painter's tool vocabulary, so its suggestions are always things the Painter can actually do.
 
 The Painter's instruction also has an explicit **layering rule**: never draw a large background shape over finished objects, and if the background must be repainted, redraw the covered objects in the same round.
 
-### Painter tools (7)
+### Painter tools (7 drawing tools + undo)
 
 | Tool | Why |
 |---|---|
@@ -115,6 +117,7 @@ The Painter's instruction also has an explicit **layering rule**: never draw a l
 | `draw_line(x1,y1,x2,y2,color,width)` | Trunks, horizon, frames, water ripples. |
 | `draw_arc(cx,cy,rx,ry,start,end,color,width)` | Curved strokes (waves, hill outlines). |
 | `scatter_dots(region,color,count,radius)` | Texture: grass, needles, sparkles on water. Seeded random, so runs are reproducible. |
+| `undo_last_steps(steps)` | Reverts the most recent drawing calls, also across rounds. It was added because the Painter kept "repairing" mistakes by painting large shapes over them, which destroyed finished parts. Every drawing tool saves a snapshot first, so undo restores the exact pixels. |
 
 Every tool draws many pixels per call (shapes, not single pixels), so progress is visible each round. Colours accept CSS names or hex codes. Bad arguments return an `{"status": "error", ...}` result instead of raising, so the model can correct itself. Each successful call is recorded in session state (`draw_history`), which gives the Painter a memory of what it already drew.
 
@@ -122,62 +125,63 @@ Every tool draws many pixels per call (shapes, not single pixels), so progress i
 
 * `before_agent_callback` (Painter) increments the round counter and resets the per-round tool budget.
 * `before_tool_callback` (Painter) limits each round to 40 drawing calls, so one round cannot run forever.
-* `before_tool_callback` (Critic) rejects `exit_loop` before round 3, so one lenient first review cannot end the run. Rejecting the call only blocks a premature stop: the Critic still decides when to stop.
 * `after_agent_callback` (Painter) saves `round_NNN.png` to disk and as an ADK artifact.
 * `RunConfig(max_llm_calls=3000)` raises ADK's default limit of 500 model calls, which 30 rounds could exceed.
 
 ## Observations on the output
 
-Two complete runs were made. [`results/`](results/) holds the run produced by the **current code**. [`results/run1_baseline/`](results/run1_baseline/) holds the first run, made before the regression check, texture rule and layering rule were added. Comparing the two showed which design changes mattered.
+Three complete runs were made. The design was improved after each run, based on what went wrong in it. [`results/`](results/) holds **run 3, produced by the current code**. The two earlier runs are kept for comparison.
 
-| | Run 1 (baseline) | Run 2 (submitted, current code) |
-|---|---|---|
-| Rounds | 8, stopped by Critic | 24, stopped by Critic |
-| Critic scores | 4 → 6 → 7 → 8 → 8 → 8 → 9 → 10 | 4 → 5 → 6 → 6 → 7 → 8 → **6** → 7 → 6 → 6 → 5 → **2** → 5 → 7 → 8 → 7 → 8 → 8.5 → 7.5 → 8.5 → 8.8 → 9.2 → 9.5 → 9.8 |
-| Drawing calls | 73 | 304 |
-| Tools used | rectangle, polygon, line, ellipse, background | + `scatter_dots` (29×) |
+| | Run 1 ([baseline](results/run1_baseline/)) | Run 2 ([before undo](results/run2_before_undo/)) | **Run 3 ([submitted](results/))** |
+|---|---|---|---|
+| Changes compared with the previous run | – | before-image for the Critic, texture rule, layering rule | + `undo_last_steps` tool, subject checklist, no hard stop guard |
+| Rounds (stopped by Critic) | 8 | 24 | **12** |
+| Critic scores | 4 6 7 8 8 8 9 10 | 4 5 6 6 7 8 6 7 6 6 5 **2** 5 7 8 7 8 8.5 7.5 8.5 8.8 9.2 9.5 9.8 | 4 6 5 6 **4** 5 7 8 8 8 9 10 |
+| All subject elements at the end | yes | **no** (window frames lost) | **yes** |
+| Texture | none | yes | yes |
+| Drawing calls | 73 | 304 | 135 |
 
-### Run 2 (submitted)
+### Run 3 (submitted)
 
-![progression run 2](results/progression.png)
+![progression run 3](results/progression.png)
+
+**How the picture developed**
+
+* **Round 1 (4/10):** every element is blocked in: sky, lake, cottage with door and window, two pines and the sun. It is flat and crude.
+* **Rounds 2–4 (6 → 5 → 6):** the sky becomes a sunset gradient of horizontal bands. The pines get needle texture (`scatter_dots`) and mirrored reflections, the sun gets a reflection, and the water gets light ripple lines. In round 3 the Critic's checklist reported "Shore of a calm blue lake: missing", and in round 4 the Painter added a shoreline strip.
+* **Round 5 (4/10), a regression:** while refining the sky gradient, the Painter drew a band (y 60–75) straight across the roof. Comparing with the before-image, the Critic reported: "The dark roof of the cottage has completely disappeared … now looks like a flat red rectangle". In round 6 the Painter rebuilt the roof and moved the sun away from the building.
+* **Rounds 7–12 (7 → 8 → 8 → 8 → 9 → 10):** steady refinement:
+  * a brown and grass-dotted shoreline
+  * vertical plank lines on the red walls (a "wooden" cottage), with white window frames and door
+  * more ripple lines
+  * reflections of the cottage (with its windows), both pines and the sun
+  * a glowing sun
+
+  In round 12 every checklist item was "present", and the Critic stopped with `exit_loop`.
 
 **What went well**
 
-* **Visible improvement of the final picture.** Compared with round 1 and with run 1, the final image looks much more like a painting and much less like flat geometry:
-  * The pines have needle texture (`scatter_dots` over the polygons).
-  * The shoreline is a ragged strip of grass and sand dots instead of a ruler-straight line.
-  * The sun has a warm glow and a sparkling, broken reflection path on the water.
-  * The cottage and the trees have reflections with horizontal ripple lines.
-  * The lake has small sparkles all over.
-* **The texture rule worked.** In run 1 the Painter never used `scatter_dots`. Once the Critic was told that flat pictures cannot score above 8 and had to suggest texture, the Critic started asking for it and the Painter used the tool 29 times.
-* **The regression check works.** With the before-image, the Critic now catches damage straight away and puts the repair first:
-  * Round 7: "The cottage reflection has been almost entirely deleted … The lake now has a large, flat, grey-blue rectangular block (x=40 to 140, y=120 to 200) that looks like a mistake."
-  * Round 12: "The cottage has been completely destroyed. It is now just a flat red rectangle … with no roof, no white door, and no white window frames." The next suggestion was "Restore the cottage …", and by round 13 the cottage was back with roof, door and windows.
-* **Feedback is used, and coordinates are accurate.** The Critic's suggestions contain canvas coordinates read from the grid, and the Painter places shapes there accurately.
+* **The checklist prevents lost elements.** Every round, the Critic goes through all ten elements of the subject (cottage, white door, white window frames, dark roof, shore, lake, pines, sunset sky, low sun, reflections) and marks each one present, missing or damaged. Missing items became the top suggestion and were fixed in the next round: the shore in round 4, the roof in round 6. Unlike in run 2, the final picture contains every element.
+* **The Critic's feedback is based on the image.** It describes damage the Painter's own summary never mentions (the roof in round 5) and gives canvas coordinates read off the grid. The Painter acts on those coordinates accurately.
+* **Steadier improvement than run 2.** After the one setback in round 5, the score rises every round or stays level. Run 2 had several collapses (down to 2/10) and needed 24 rounds.
+* **Texture.** Needle texture on the pines, grass dots on the shore, plank lines on the walls and ripples on the water all come from `scatter_dots` and thin `draw_line` strokes, which run 1 never used.
 
 **What went wrong**
 
-* **The Painter still makes destructive edits.** The layering rule was not enough. When fixing something, the model's habit is to draw a new large rectangle over the area, which wipes out what was there:
-  * Round 7: a grey-blue block over the lake.
-  * Rounds 10–11: an oversized sun covering the cottage.
-  * Round 12: sky bands painted over the roof, door and windows.
+* **The Painter never used `undo_last_steps`.** The tool works (verified in a test), but when the roof was destroyed the model chose to redraw it rather than revert. Making a tool available does not mean the model will use it. The Critic did not suggest undo either: it described the damage instead of naming the call that caused it.
+* **The sun became messy.** From round 10, the "glow" suggestions turned the sun into a cloud of yellow and white dots that overlaps the right-hand pine, and its reflection is a white dot cluster. The sun disc itself is no longer clearly visible.
+* **The colours are harsh in places.** The top sky band is a strong magenta rather than a soft pink, and the bands remain visibly stepped instead of a smooth gradient. With only flat-colour tools, a smooth gradient needs many thin bands, and the model used few, wide ones.
+* **The Critic's final score is too generous.** 10/10 ("Nothing. The piece has reached a high level of polish") overlooks the messy sun and the stepped sky. Once all checklist items are present, the Critic tends to treat the picture as finished. The checklist made it reliable about *completeness*, but not about *quality*.
+* **The reflections are approximate.** They are recognisable but not true mirror images. For example, the cottage reflection has no roof shape.
 
-  The score curve shows these setbacks, and a good part of the 24 rounds was spent repairing them. The canvas has no layers or undo, so every mistake has to be painted over.
-* **The window frames were lost.** From about round 16 the cottage shows only a white door. The windows were covered during a repair and never redrawn. The Critic did not notice: its later reviews mention "door/window frames" together, and in round 24 it called the cottage "perfectly depicted (red walls, white door, dark roof)". It quietly dropped the window requirement from its checklist.
-* **The sun's glow is too large.** The peach glow disc partly covers the right side of the cottage roof and the right-hand pine. The Critic praised the lighting instead.
-* **The Critic's final score is too generous.** 9.8/10 is high for a picture with a missing element and an overlapping sun. LLM judges tend to raise their score as their own suggestions get carried out, and the comparison with the previous image makes the Critic focus on *changes* rather than re-checking the full subject every round.
-* **`draw_arc` was never used,** in either run. The model clearly prefers straight-edged shapes, plus dots for texture.
+### Comparison with the earlier runs
 
-### Run 1 (baseline) for comparison
+* **Run 1** ([progression](results/run1_baseline/progression.png)): it improved steadily and every element was present, but the picture stayed flat "vector art" with no texture. The Critic stopped after 8 rounds at 10/10, which was clearly too lenient. **This led to** the stricter rubric, the texture rule and the before-image for regressions.
+* **Run 2** ([progression](results/run2_before_undo/progression.png)): it gave the richest texture (a glowing sun, a sparkling reflection path), and the before-image let the Critic catch regressions immediately ("The cottage has been completely destroyed", round 12). But the Painter's habit of repairing by painting over things caused repeated collapses, and the window frames were lost without the Critic noticing. **This led to** the undo tool and the per-round subject checklist.
+* **Run 3:** the checklist solved the lost-element problem and the run was shorter and steadier. The quality ceiling (messy sun, harsh sky) remains.
 
-![progression run 1](results/run1_baseline/progression.png)
+### Lessons
 
-* It improved steadily (no big setbacks) and all elements were present at the end, including the window frames, but the picture stayed flat, untextured "vector art".
-* It already showed the layering problem: the cottage was covered by a sky band in round 2, and the sun was covered in round 5. Without a before-image, the Critic noticed only some of this.
-* The Critic stopped at 10/10 after 8 rounds, which was clearly too lenient. This led to the stricter rubric and the texture rule.
-
-### Lessons and possible improvements
-
-* An LLM painter on a canvas with no undo needs protection against destructive edits. Next steps would be an `undo_last` tool or a per-round snapshot to revert to, possibly triggered when the Critic reports a regression.
-* The Critic should re-check the **full subject checklist** (cottage, white door, *white window frames*, dark roof, pines, lake, sun, reflections) in every review, not only the changes since the last round. A required checklist section in its output format would make the missing windows impossible to miss.
-* A stricter Critic gives a richer final picture but a longer, bumpier path to it. The stopping rule is the main trade-off between quality and cost.
+* **The Critic's output format shapes what the system improves.** Adding a regression section made the Critic catch damage, and adding a checklist made it catch missing elements. Things not in the format (overall harmony, a smooth gradient) are only loosely enforced.
+* **The Painter is the weaker agent.** Gemma follows explicit coordinate instructions well, but plans layers poorly and does not use undo on its own. A next step would be to have the Critic name the responsible drawing calls, so it can say "undo the last 3 calls", or to undo automatically when the Critic reports a regression.
+* **LLM judges become lenient towards the end.** In all three runs the final score was 9.8–10. A separate scoring pass that ignores the Painter's history, or comparing against a fixed reference rubric, would give more honest final scores.

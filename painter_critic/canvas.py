@@ -14,6 +14,7 @@ BACKGROUND = "white"
 VIEW_SCALE = 3
 GRID_STEP = 20
 MARGIN = 34
+MAX_UNDO = 500
 
 
 class Canvas:
@@ -21,14 +22,31 @@ class Canvas:
 
   def __init__(self, size: int = CANVAS_SIZE, background: str = BACKGROUND):
     self.size = size
-    self.image = Image.new("RGB", (size, size), background)
-    self.draw = ImageDraw.Draw(self.image)
-    self.operation_count = 0
+    self.reset(background)
 
   def reset(self, background: str = BACKGROUND) -> None:
     self.image = Image.new("RGB", (self.size, self.size), background)
     self.draw = ImageDraw.Draw(self.image)
     self.operation_count = 0
+    self._undo_stack: list[Image.Image] = []
+
+  def push_undo(self) -> None:
+    """Remembers the current image so the next operation can be undone."""
+    self._undo_stack.append(self.image.copy())
+    del self._undo_stack[:-MAX_UNDO]
+
+  def undo(self, steps: int) -> int:
+    """Reverts the last `steps` drawing operations; returns how many."""
+    steps = min(max(0, steps), len(self._undo_stack))
+    if steps:
+      self.image = self._undo_stack[-steps]
+      del self._undo_stack[-steps:]
+      self.draw = ImageDraw.Draw(self.image)
+    return steps
+
+  @property
+  def undo_depth(self) -> int:
+    return len(self._undo_stack)
 
   def save(self, path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)

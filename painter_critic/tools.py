@@ -45,6 +45,7 @@ def fill_background(color: str, tool_context: ToolContext) -> dict:
     (rgb,) = _colors(color)
   except ValueError as e:
     return _error(str(e))
+  CANVAS.push_undo()
   CANVAS.draw.rectangle([0, 0, CANVAS.size, CANVAS.size], fill=rgb)
   return _record(tool_context, f"fill_background({color})")
 
@@ -77,6 +78,7 @@ def draw_rectangle(
   except ValueError as e:
     return _error(str(e))
   box = [min(x1, x2), min(y1, y2), max(x1, x2), max(y1, y2)]
+  CANVAS.push_undo()
   CANVAS.draw.rectangle(
       box, fill=fill, outline=outline, width=max(1, int(outline_width))
   )
@@ -114,6 +116,7 @@ def draw_ellipse(
     return _error(str(e))
   rx, ry = abs(radius_x), abs(radius_y)
   box = [center_x - rx, center_y - ry, center_x + rx, center_y + ry]
+  CANVAS.push_undo()
   CANVAS.draw.ellipse(
       box, fill=fill, outline=outline, width=max(1, int(outline_width))
   )
@@ -150,6 +153,7 @@ def draw_polygon(
   except ValueError as e:
     return _error(str(e))
   xy = [(int(points[i]), int(points[i + 1])) for i in range(0, len(points), 2)]
+  CANVAS.push_undo()
   CANVAS.draw.polygon(xy, fill=fill, outline=outline)
   return _record(tool_context, f"draw_polygon({xy}, fill={fill_color})")
 
@@ -181,6 +185,7 @@ def draw_line(
   except ValueError as e:
     return _error(str(e))
   width = min(max(1, int(width)), 20)
+  CANVAS.push_undo()
   CANVAS.draw.line([(x1, y1), (x2, y2)], fill=rgb, width=width)
   return _record(
       tool_context, f"draw_line(({x1},{y1})->({x2},{y2}), {color}, w={width})"
@@ -221,6 +226,7 @@ def draw_arc(
   rx, ry = abs(radius_x), abs(radius_y)
   box = [center_x - rx, center_y - ry, center_x + rx, center_y + ry]
   width = min(max(1, int(width)), 20)
+  CANVAS.push_undo()
   CANVAS.draw.arc(box, start_angle, end_angle, fill=rgb, width=width)
   return _record(
       tool_context,
@@ -261,6 +267,7 @@ def scatter_dots(
   top, bottom = sorted((y1, y2))
   count = min(max(1, int(count)), 300)
   r = min(max(0, int(dot_radius)), 4)
+  CANVAS.push_undo()
   rng = random.Random(f"{left},{top},{right},{bottom},{color},{count}")
   for _ in range(count):
     x, y = rng.randint(left, right), rng.randint(top, bottom)
@@ -274,6 +281,31 @@ def scatter_dots(
   )
 
 
+def undo_last_steps(steps: int, tool_context: ToolContext) -> dict:
+  """Reverts the most recent drawing operations, restoring the canvas.
+
+  Use this when a recent shape covered or damaged something that should have
+  stayed (e.g. a sky band painted over the house). Undo goes back across
+  rounds too, one drawing call per step; see your drawing history to count.
+
+  Args:
+    steps: How many of the most recent drawing calls to revert (1-60).
+  """
+  steps = min(max(1, int(steps)), 60)
+  undone = CANVAS.undo(steps)
+  if not undone:
+    return _error("Nothing to undo.")
+  history = list(tool_context.state.get(HISTORY_KEY, []))
+  removed = history[-undone:]
+  del history[-undone:]
+  tool_context.state[HISTORY_KEY] = history
+  return {
+      "status": "success",
+      "result": f"Reverted the last {undone} drawing call(s).",
+      "reverted": removed,
+  }
+
+
 PAINTER_TOOLS = [
     fill_background,
     draw_rectangle,
@@ -282,4 +314,5 @@ PAINTER_TOOLS = [
     draw_line,
     draw_arc,
     scatter_dots,
+    undo_last_steps,
 ]

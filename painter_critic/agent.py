@@ -66,20 +66,30 @@ def set_output_dir(path: Path) -> None:
 # --------------------------------------------------------------------------
 
 
+def _require_env(name: str) -> str:
+  value = os.getenv(name)
+  if not value:
+    raise SystemExit(
+        f"Missing {name}: copy .env.example to .env and set {name} (or set"
+        " LLM_PROVIDER to the endpoint you have a key for)."
+    )
+  return value
+
+
 def build_model() -> LiteLlm:
   """Gemma 4 31B via an OpenAI-compatible endpoint (Lehmus or Bedrock)."""
   provider = os.getenv("LLM_PROVIDER", "bedrock").lower()
   if provider == "lehmus":
     model_id = os.getenv("LEHMUS_MODEL", "jwwqblcgkizlhxjjbkcp")
     api_base = os.getenv("LEHMUS_API_BASE", "https://api.lehmus-ai.oulu.fi/v1")
-    api_key = os.environ["LEHMUS_API_KEY"]
+    api_key = _require_env("LEHMUS_API_KEY")
   elif provider == "bedrock":
     model_id = os.getenv("BEDROCK_MODEL", "google.gemma-4-31b")
     api_base = os.getenv(
         "BEDROCK_API_BASE",
         "https://bedrock-mantle.eu-central-1.api.aws/openai/v1",
     )
-    api_key = os.environ["AWS_BEARER_TOKEN_BEDROCK"]
+    api_key = _require_env("AWS_BEARER_TOKEN_BEDROCK")
   else:
     raise ValueError(f"Unknown LLM_PROVIDER {provider!r} (lehmus|bedrock)")
   return LiteLlm(
@@ -142,10 +152,10 @@ Before every step you are shown the CURRENT canvas with a magenta coordinate gri
 
 ## How to work
 - This is round {round_no} of at most {MAX_ROUNDS}. In each round, a Critic reviews your canvas afterwards.
-- Draw ONLY by calling your tools: fill_background, draw_rectangle, draw_ellipse, draw_polygon, draw_line, draw_arc, scatter_dots. You may call several tools in one step.
+- Draw ONLY by calling your tools: fill_background, draw_rectangle, draw_ellipse, draw_polygon, draw_line, draw_arc, scatter_dots, and undo_last_steps (reverts the most recent drawing calls). You may call several tools in one step.
 - Make roughly 6 to 30 drawing calls this round (hard limit {MAX_TOOL_CALLS_PER_ROUND}). Prefer shapes that cover many pixels; build up detail gradually.
 - Use rich, specific colors (hex codes such as "#c0392b" are fine) and keep a coherent lighting/palette.
-- LAYERING: every shape covers whatever is underneath it. Never draw a large shape (sky band, water, ground) over an area that already contains finished objects such as the house, trees or sun. If you must repaint the background, redraw the covered objects on top in the same round. After each step, check the image to make sure nothing you wanted to keep was covered.
+- LAYERING: every shape covers whatever is underneath it. Never draw a large shape (sky band, water, ground) over an area that already contains finished objects such as the house, trees or sun. If you must repaint the background, redraw the covered objects on top in the same round. After each step, check the image to make sure nothing you wanted to keep was covered. If a step damaged the picture, call undo_last_steps instead of painting over the damage. If the Critic reports a regression from your last round, undo the responsible calls (count them in your drawing history below) or carefully redraw what was lost.
 - Add texture and curves with scatter_dots and draw_arc (e.g. grass, needles, ripples, sparkles), not only flat polygons.
 - When you are finished with this round, STOP calling tools and reply with a short plain-text summary (2-5 sentences) of what you drew or changed and which Critic points you addressed.
 
@@ -178,7 +188,7 @@ def critic_instruction(ctx: ReadonlyContext) -> str:
 You receive images of the Painter's canvas after round {round_no} of at most {MAX_ROUNDS}:
   1. the drawing exactly as it is (judge the art on this one),
   2. the same drawing with a magenta grid every {GRID_STEP} px and canvas-coordinate labels (use it to give precise positions).{comparison}
-The Painter can only use: fill_background, draw_rectangle, draw_ellipse, draw_polygon, draw_line, draw_arc, scatter_dots. Give suggestions that these tools can carry out.
+The Painter can only use: fill_background, draw_rectangle, draw_ellipse, draw_polygon, draw_line, draw_arc, scatter_dots, and undo_last_steps (reverts the most recent drawing calls). Give suggestions that these tools can carry out.
 
 ## Your previous review (for continuity; check whether it was acted on)
 {previous}
@@ -189,24 +199,26 @@ Look carefully at the actual image. Evaluate composition, whether every element 
   - 4-6: all elements present but flat, crude or with clear placement/color problems
   - 7-8: good, coherent picture with some remaining weaknesses
   - 9-10: polished, detailed, convincing illustration of the whole subject
-A picture made only of flat, untextured geometric shapes cannot score above 8; 9-10 also needs texture or shading (e.g. grass, needles, ripples, light on water) and convincing reflections. While texture is missing, include at least one suggestion that adds it with scatter_dots or draw_arc.
+A picture made only of flat, untextured geometric shapes cannot score above 8; 9-10 also needs texture or shading (e.g. grass, needles, ripples, light on water) and convincing reflections. While texture is missing, include at least one suggestion that adds it with scatter_dots or draw_arc. If something got damaged this round, you may suggest undo_last_steps.
 Only describe what you actually SEE in the image, not what the Painter claims to have drawn. Then answer in EXACTLY this format:
 
 ROUND {round_no} REVIEW
 Score: <0-10>/10
+Subject checklist (EVERY element named in the subject, one per line, re-checked in the image every round):
+- <element>: present / missing / damaged
 Regressions since the previous round:
 - <anything that got covered, lost or worse, or "none">
 What works well:
 - <bullet points>
 What should change:
 - <bullet points describing concrete visual problems>
-Suggestions for the next round (most important first, at most 5; fixing regressions comes first):
+Suggestions for the next round (most important first, at most 5; restoring missing checklist items and fixing regressions comes first):
 1. <one specific, actionable instruction: which element, which shape/tool, canvas coordinates, and colors>
 2. ...
 Decision: CONTINUE or STOP
 
 ## When to stop
-Choose STOP only when the drawing clearly and attractively depicts ALL elements of the subject, there are no significant problems left, and your score is at least 9/10 (or the score has stayed at 8/10 without further improvement for three rounds in a row). Do not stop before round {MIN_ROUNDS_BEFORE_STOP}.
+Choose STOP only when every item of your subject checklist is present, the drawing depicts them clearly and attractively, there are no significant problems left, and your score is at least 9/10 (or the score has stayed at 8/10 without further improvement for three rounds in a row). Never STOP while any checklist item is missing or damaged. Do not stop before round {MIN_ROUNDS_BEFORE_STOP}.
 If and only if your decision is STOP: write the full review first, then call the `exit_loop` tool. Never call `exit_loop` when your decision is CONTINUE.
 """
 
@@ -316,23 +328,6 @@ def painter_before_tool(
   return None
 
 
-def critic_before_tool(
-    tool: BaseTool, args: dict, tool_context: ToolContext
-) -> dict | None:
-  """Rejects a premature exit_loop (before MIN_ROUNDS_BEFORE_STOP)."""
-  round_no = tool_context.state.get("round", 1)
-  if tool.name == "exit_loop" and round_no < MIN_ROUNDS_BEFORE_STOP:
-    log(f"[system] exit_loop rejected: too early (round {round_no}).")
-    return {
-        "status": "rejected",
-        "message": (
-            f"Stopping is not allowed before round {MIN_ROUNDS_BEFORE_STOP}."
-            " The drawing continues; your review will be sent to the Painter."
-        ),
-    }
-  return None
-
-
 # --------------------------------------------------------------------------
 # Agents
 # --------------------------------------------------------------------------
@@ -369,7 +364,6 @@ def build_root_agent(max_rounds: int = MAX_ROUNDS) -> LoopAgent:
       output_key="critique",
       generate_content_config=types.GenerateContentConfig(temperature=0.2),
       before_model_callback=critic_before_model,
-      before_tool_callback=critic_before_tool,
   )
 
   return LoopAgent(
