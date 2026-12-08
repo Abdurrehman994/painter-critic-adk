@@ -17,7 +17,6 @@ HISTORY_KEY = "draw_history"
 
 
 def _record(tool_context: ToolContext, description: str) -> dict:
-  CANVAS.operation_count += 1
   round_no = tool_context.state.get("round", 0)
   history = list(tool_context.state.get(HISTORY_KEY, []))
   history.append(f"r{round_no}: {description}")

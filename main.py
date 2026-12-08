@@ -113,7 +113,6 @@ async def run(max_rounds: int, out_dir: Path) -> None:
       app_name=APP_NAME, user_id=USER_ID, session_id=session.id
   )
   rounds = final.state.get("round", 0)
-  CANVAS.save(out_dir / "final.png")
   sheet = make_contact_sheet(out_dir)
   reason = (
       "the Critic called exit_loop"
@@ -121,7 +120,7 @@ async def run(max_rounds: int, out_dir: Path) -> None:
       else f"the maximum of {max_rounds} rounds was reached"
   )
   log(f"\n{'=' * 70}\n## FINISHED after {rounds} round(s): {reason}.")
-  log(f"Images: {out_dir.as_posix()}/round_*.png, final.png")
+  log(f"Images: {out_dir.as_posix()}/round_*.png")
   if sheet:
     log(f"Progression overview: {sheet.as_posix()}")
 

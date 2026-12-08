@@ -1,9 +1,10 @@
 # secrets
 .env
-# environment / caches
+
+# environment and caches
 .venv/
 __pycache__/
 *.pyc
-# scratch runs (the submitted run lives in results/)
+
+# local runs (the submitted run is in results/)
 output/
-output_full_run.txt

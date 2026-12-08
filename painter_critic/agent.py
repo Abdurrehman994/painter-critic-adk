@@ -1,15 +1,10 @@
 """Painter/Critic multi-agent system built with Google ADK.
 
-Architecture (iterative refinement / generator-critic pattern):
-
-    LoopAgent "painting_studio" (max_iterations = 30)
-      ├── LlmAgent "painter"  -- draws with 7 canvas tools
-      └── LlmAgent "critic"   -- looks at the image, writes feedback,
-                                 calls ADK's built-in `exit_loop` to stop
-
-Both agents *see* the canvas: a before_model_callback attaches the current
-PNG as an image part (`types.Part` with `inline_data`) to every model request,
-which LiteLLM converts into an OpenAI-style `image_url` message.
+A LoopAgent (max 30 iterations) runs two LlmAgents in turn: the painter draws
+on the canvas with tools, the critic reviews the rendered image and calls
+ADK's built-in exit_loop tool to stop. A before_model_callback attaches the
+current canvas PNG to every model request as an inline_data image part, which
+LiteLLM converts into an OpenAI-style image_url message.
 """
 
 from __future__ import annotations
@@ -61,9 +56,7 @@ def set_output_dir(path: Path) -> None:
   _output_dir = path
 
 
-# --------------------------------------------------------------------------
 # Model
-# --------------------------------------------------------------------------
 
 
 def _require_env(name: str) -> str:
@@ -101,9 +94,7 @@ def build_model() -> LiteLlm:
   )
 
 
-# --------------------------------------------------------------------------
 # Instructions (InstructionProviders so they can include live session state)
-# --------------------------------------------------------------------------
 
 _VIEW_NOTE = (
     f"The canvas is {CANVAS_SIZE}x{CANVAS_SIZE} pixels. (0,0) is the top-left"
@@ -223,9 +214,7 @@ If and only if your decision is STOP: write the full review first, then call the
 """
 
 
-# --------------------------------------------------------------------------
 # Callbacks
-# --------------------------------------------------------------------------
 
 
 def _image_part(png: bytes) -> types.Part:
@@ -328,9 +317,7 @@ def painter_before_tool(
   return None
 
 
-# --------------------------------------------------------------------------
 # Agents
-# --------------------------------------------------------------------------
 
 
 def build_root_agent(max_rounds: int = MAX_ROUNDS) -> LoopAgent:

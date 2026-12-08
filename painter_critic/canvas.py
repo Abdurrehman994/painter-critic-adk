@@ -27,7 +27,6 @@ class Canvas:
   def reset(self, background: str = BACKGROUND) -> None:
     self.image = Image.new("RGB", (self.size, self.size), background)
     self.draw = ImageDraw.Draw(self.image)
-    self.operation_count = 0
     self._undo_stack: list[Image.Image] = []
 
   def push_undo(self) -> None:
@@ -43,10 +42,6 @@ class Canvas:
       del self._undo_stack[-steps:]
       self.draw = ImageDraw.Draw(self.image)
     return steps
-
-  @property
-  def undo_depth(self) -> int:
-    return len(self._undo_stack)
 
   def save(self, path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
